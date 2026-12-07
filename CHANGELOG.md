@@ -12,6 +12,16 @@ file.
 
 ---
 
+## Version 0.5.5
+
+### 🏥 Fixes
+
+- Fixed a backend crash if queries with GUC hints were cancelled. Our GUC cleanup
+  would be called on the next query. If this query did not modify any GUC variables,
+  it would work on undefined memory.
+
+---
+
 ## Version 0.5.4
 
 This is a bugfix release that resolves a couple of issues without introducing any new features.

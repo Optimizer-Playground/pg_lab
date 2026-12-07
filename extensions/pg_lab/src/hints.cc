@@ -7,6 +7,7 @@ extern "C" {
 
 #include "postgres.h"
 #include "miscadmin.h"
+#include "access/xact.h"
 #include "utils/guc.h"
 #include "utils/memutils.h"
 
@@ -14,6 +15,9 @@ extern "C" {
 
 TempGUC **guc_cleanup_actions = NULL;
 int n_cleanup_actions = 0;
+
+/* The (sub)transaction whose CurTransactionContext holds guc_cleanup_actions. */
+static SubTransactionId guc_cleanup_owner = InvalidSubTransactionId;
 
 const char *
 PhysicalOperatorToString(PhysicalOperator op)
@@ -829,6 +833,7 @@ void InitGucCleanup(int n_actions)
 {
     guc_cleanup_actions = (TempGUC **) MemoryContextAllocZero(CurTransactionContext, n_actions * sizeof(TempGUC *));
     n_cleanup_actions = 0;
+    guc_cleanup_owner = GetCurrentSubTransactionId();
 }
 
 void StoreGucCleanup(TempGUC *temp_guc)
@@ -852,6 +857,72 @@ void FreeGucCleanup()
     pfree(guc_cleanup_actions);
     guc_cleanup_actions = NULL;
     n_cleanup_actions = 0;
+    guc_cleanup_owner = InvalidSubTransactionId;
+}
+
+/*
+ * Forgets the GUC cleanup list without touching its memory.
+ *
+ * The list lives in the CurTransactionContext of the (sub)transaction that planned the hinted query. If that
+ * (sub)transaction ends before hint_aware_ExecutorEnd() could restore the GUCs and free the list (e.g. because the query
+ * was cancelled or failed during execution), the memory is released together with the context. Without resetting
+ * the globals, the next query that skips the planner (e.g. EXECUTE of a cached plan) would run ExecutorEnd on the
+ * dangling list and crash.
+ *
+ * There is no need to restore the GUCs here: GUC changes made during an aborted (sub)transaction are already rolled
+ * back by PostgreSQL's AtEOXact_GUC().
+ */
+static void
+ForgetGucCleanup(void)
+{
+    guc_cleanup_actions = NULL;
+    n_cleanup_actions = 0;
+    guc_cleanup_owner = InvalidSubTransactionId;
+}
+
+static void
+GucCleanupXactCallback(XactEvent event, void *arg)
+{
+    switch (event)
+    {
+        case XACT_EVENT_ABORT:
+        case XACT_EVENT_PARALLEL_ABORT:
+        case XACT_EVENT_COMMIT:
+        case XACT_EVENT_PARALLEL_COMMIT:
+        case XACT_EVENT_PREPARE:
+            /* CurTransactionContext is gone in all of these cases */
+            ForgetGucCleanup();
+            break;
+        default:
+            break;
+    }
+}
+
+static void
+GucCleanupSubXactCallback(SubXactEvent event, SubTransactionId mySubid, SubTransactionId parentSubid, void *arg)
+{
+    if (event != SUBXACT_EVENT_ABORT_SUB || guc_cleanup_owner == InvalidSubTransactionId)
+        return;
+
+    /*
+     * Subtransaction IDs are assigned in increasing order and subtransactions nest strictly. Hence, an owner ID that is
+     * at least as large as the aborting subtransaction's ID belongs to that subtransaction or to one of its committed
+     * children. In both cases the list was allocated in memory that is freed right now.
+     */
+    if (guc_cleanup_owner >= mySubid)
+        ForgetGucCleanup();
+}
+
+void RegisterGucCleanupCallbacks(void)
+{
+    RegisterXactCallback(GucCleanupXactCallback, NULL);
+    RegisterSubXactCallback(GucCleanupSubXactCallback, NULL);
+}
+
+void UnregisterGucCleanupCallbacks(void)
+{
+    UnregisterXactCallback(GucCleanupXactCallback, NULL);
+    UnregisterSubXactCallback(GucCleanupSubXactCallback, NULL);
 }
 
 #ifdef __cplusplus

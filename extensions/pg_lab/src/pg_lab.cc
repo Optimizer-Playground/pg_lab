@@ -3147,6 +3147,8 @@ _PG_init(void)
 
     prev_executor_end_hook = ExecutorEnd_hook;
     ExecutorEnd_hook = hint_aware_ExecutorEnd;
+
+    RegisterGucCleanupCallbacks();
 }
 
 void
@@ -3179,6 +3181,8 @@ _PG_fini(void)
 
     compute_parallel_worker_hook = prev_compute_parallel_workers_hook;
     ExecutorEnd_hook = prev_executor_end_hook;
+
+    UnregisterGucCleanupCallbacks();
 }
 
 

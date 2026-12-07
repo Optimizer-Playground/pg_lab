@@ -243,6 +243,8 @@ extern TempGUC* MakeGUCHint(PlannerHints *hints, const char *guc_name, const cha
 extern void InitGucCleanup(int n_actions);
 extern void StoreGucCleanup(TempGUC *temp_guc);
 extern void FreeGucCleanup();
+extern void RegisterGucCleanupCallbacks(void);
+extern void UnregisterGucCleanupCallbacks(void);
 
 #ifdef __cplusplus
 } // extern "C"
